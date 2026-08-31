@@ -51,6 +51,10 @@ const vault = VaultClient.get('main');
     },
     auth: {
         type: 'token',                           // 'token' | 'appRole' | 'iam' | 'kubernetes' | 'jwt'
+        mount: 'token',                          // default varies per type
+        renewal: true,                           // false = never renew in the background
+        renewalFraction: 0.5,                    // when to renew, as a fraction of remaining TTL
+        renewalIncrement: undefined,             // seconds of extra TTL to request
         config: { /* backend specific, below */ },
     },
     logger: false,                               // false disables logging; default is console
@@ -117,6 +121,8 @@ auth: {
 
 ### JWT
 
+> **Availability:** the JWT backend is on `master` and ships in the next release; it is not in npm 2.1.2.
+
 For anything that can hand you a JWT: CI jobs (GitHub Actions OIDC), a cloud metadata endpoint, a SPIFFE/SPIRE
 workload. Exactly one of `jwt` / `jwtPath` / `jwtProvider` supplies the token; `role` is optional and falls back
 to the mount's `default_role` when omitted.
@@ -137,6 +143,45 @@ auth: {
 See [Recipe 14](Recipes#14-authenticating-from-github-actions-with-oidc) for the GitHub Actions OIDC case, and
 note that this client only implements the non-interactive `jwt` login — the browser-redirect `oidc` flow is out
 of scope for a headless service client.
+
+## Token renewal
+
+> **Availability:** the three `renewal*` keys are not in npm 2.1.2 yet — they land with the next release.
+
+When Vault issues a **renewable** token the client renews it in the background — at half its
+remaining lifetime, for as long as the client lives. That is the default and suits long-running
+services. Three optional keys on `auth` change it:
+
+| key | default | meaning |
+| --- | --- | --- |
+| `renewal` | `true` | `false` arms no timer at all: the token is used until it expires, then the next call re-authenticates |
+| `renewalFraction` | `0.5` | Fraction of the **remaining** lifetime to wait before renewing, in `(0, 1)` |
+| `renewalIncrement` | *(unset)* | Seconds of extra TTL to request, sent as `increment` to `auth/token/renew-self` |
+
+They sit on `auth`, beside `type` — not inside `auth.config`, which is the backend's own credential
+bag:
+
+```javascript
+auth: {
+    type: 'kubernetes',
+    renewal: false,
+    config: { role: 'my-app' },
+}
+```
+
+**Before turning renewal off**, check your backend can get a *fresh* credential unaided:
+
+| backend | on expiry with `renewal: false` |
+| --- | --- |
+| `kubernetes`, `iam`, `jwt` with `jwtPath`/`jwtProvider` | clean re-login — the intended case |
+| `appRole` | replays the same `secret_id`; fatal if the role uses `secret_id_num_uses=1` |
+| `jwt` with a literal `jwt` | replays the same JWT, so it works only until the IdP token expires |
+| `token` | **cannot re-authenticate at all** — raises `AuthTokenExpiredError` from then on, permanently |
+
+Two more things worth knowing: a login that can no longer succeed is retried on **every** call with
+no backoff, and letting a token expire also **revokes the leases it created** — this client renews
+only the auth token, so dynamic secrets (`database/creds/*`) whose lease outlives the auth token
+depend on renewal being on. See [recipe 15](Recipes#15-tuning-or-disabling-token-renewal).
 
 ## Reading a secret
 

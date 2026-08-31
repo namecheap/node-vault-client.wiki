@@ -17,6 +17,7 @@ stubbed Vault while writing this page, so the method names, paths and return sha
 - [12. Testing without a Vault](#12-testing-without-a-vault)
 - [13. Graceful shutdown](#13-graceful-shutdown)
 - [14. Authenticating from GitHub Actions with OIDC](#14-authenticating-from-github-actions-with-oidc)
+- [15. Tuning or disabling token renewal](#15-tuning-or-disabling-token-renewal)
 
 ---
 
@@ -339,6 +340,8 @@ process.on('SIGTERM', () => {
 
 ## 14. Authenticating from GitHub Actions with OIDC
 
+> **Availability:** the JWT backend is on `master` and ships in the next release; it is not in npm 2.1.2.
+
 No long-lived secret in the repo: the workflow requests a short-lived OIDC token from GitHub, and
 `jwtProvider` mints a fresh one on every login (including re-logins after the Vault token's TTL expires).
 
@@ -368,3 +371,62 @@ const vault = VaultClient.boot('ci', {
 past its own short lifetime. Compare this with [Recipe 3](#3-a-pod-on-kubernetes): both re-fetch a token per
 login, but Kubernetes re-reads a file (`jwtPath`) while GitHub Actions mints a new one from an API
 (`jwtProvider`).
+
+## 15. Tuning or disabling token renewal
+
+> **Availability:** the three `renewal*` keys are not in npm 2.1.2 yet — they land with the next release.
+
+By default a renewable token is renewed in the background at half its remaining lifetime, forever.
+That is right for a long-running service and wrong for two other shapes.
+
+**A script that should exit when it is done.** The renewal timer keeps the Node.js event loop alive,
+so a finished script hangs unless it calls `close()`. Turning renewal off removes the timer:
+
+```javascript
+const vault = VaultClient.boot('job', {
+    api:  { url: process.env.VAULT_ADDR },
+    auth: { type: 'kubernetes', renewal: false, config: { role: 'batch-job' } },
+});
+
+const secrets = (await vault.read('secret/batch')).getData();
+await doWork(secrets);
+// no close() needed: nothing is holding the loop open
+```
+
+`close()` remains the explicit way to stop renewal on a client you keep — see
+[recipe 13](#13-graceful-shutdown). Use `renewal: false` when you never wanted the timer in the
+first place.
+
+**A long-lived service that wants more headroom.** A failed renewal is retried on the same rule
+against the same token, so the waits shrink as the remaining lifetime does. Renewing earlier buys
+more attempts before expiry:
+
+```javascript
+auth: {
+    type: 'iam',
+    renewalFraction: 0.25,   // ~27 attempts for a 1h token, vs ~12 at the 0.5 default
+    renewalIncrement: 3600,  // and ask for another hour each time
+    config: { role: 'orders-api' },
+}
+```
+
+`renewalIncrement` is a request, not a guarantee — Vault caps it at the token's max TTL.
+
+### Do not turn it off blindly
+
+`renewal: false` means the token is allowed to expire, so it only behaves well where the backend can
+mint a fresh credential by itself — `kubernetes`, `iam`, and `jwt` via `jwtPath`/`jwtProvider`.
+
+- With **`appRole`** the client replays the same `secret_id`; if the role is hardened with
+  `secret_id_num_uses=1` the second login is rejected, and the doomed login is then retried on every
+  call with no backoff.
+- With **`token`** auth there is nothing to re-authenticate *with*: once the token expires every call
+  raises `AuthTokenExpiredError`, permanently. `close()` does not reset it — you need
+  `VaultClient.clear(name)` and a fresh `boot()`.
+- **Leases die with the token.** Vault revokes every lease a token created when that token expires,
+  and this client renews only the auth token. If you read dynamic credentials whose lease outlives
+  the auth token, renewal being on is what keeps them alive today.
+
+Bad values are rejected at construction rather than failing later inside a background timer:
+`renewal` must be a boolean (a string `'false'` from an env-var config throws), `renewalFraction`
+must be in `(0, 1)`, and `renewalIncrement` a positive integer.
