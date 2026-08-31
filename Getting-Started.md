@@ -50,7 +50,7 @@ const vault = VaultClient.get('main');
         requestOptions: {},                      // merged into every HTTP request
     },
     auth: {
-        type: 'token',                           // 'token' | 'appRole' | 'iam' | 'kubernetes'
+        type: 'token',                           // 'token' | 'appRole' | 'iam' | 'kubernetes' | 'jwt'
         config: { /* backend specific, below */ },
     },
     logger: false,                               // false disables logging; default is console
@@ -114,6 +114,29 @@ auth: {
     },
 }
 ```
+
+### JWT
+
+For anything that can hand you a JWT: CI jobs (GitHub Actions OIDC), a cloud metadata endpoint, a SPIFFE/SPIRE
+workload. Exactly one of `jwt` / `jwtPath` / `jwtProvider` supplies the token; `role` is optional and falls back
+to the mount's `default_role` when omitted.
+
+```javascript
+auth: {
+    type: 'jwt',
+    mount: 'jwt',                                   // default
+    config: {
+        role: 'my-app',                             // optional; falls back to the mount's default_role
+        jwt: process.env.CI_JOB_JWT,                // a literal token string, OR:
+        // jwtPath: '/path/to/token',                // re-read from disk on every login, OR:
+        // jwtProvider: () => core.getIDToken('vault'), // called fresh at every login
+    },
+}
+```
+
+See [Recipe 14](Recipes#14-authenticating-from-github-actions-with-oidc) for the GitHub Actions OIDC case, and
+note that this client only implements the non-interactive `jwt` login — the browser-redirect `oidc` flow is out
+of scope for a headless service client.
 
 ## Reading a secret
 

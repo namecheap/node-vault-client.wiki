@@ -16,6 +16,7 @@ stubbed Vault while writing this page, so the method names, paths and return sha
 - [11. Error handling](#11-error-handling)
 - [12. Testing without a Vault](#12-testing-without-a-vault)
 - [13. Graceful shutdown](#13-graceful-shutdown)
+- [14. Authenticating from GitHub Actions with OIDC](#14-authenticating-from-github-actions-with-oidc)
 
 ---
 
@@ -335,3 +336,35 @@ process.on('SIGTERM', () => {
 ```
 
 `VaultClient.clear()` with no arguments does the same for every booted instance, which is handy in tests.
+
+## 14. Authenticating from GitHub Actions with OIDC
+
+No long-lived secret in the repo: the workflow requests a short-lived OIDC token from GitHub, and
+`jwtProvider` mints a fresh one on every login (including re-logins after the Vault token's TTL expires).
+
+```yaml
+permissions:
+  id-token: write
+```
+
+```javascript
+const core = require('@actions/core');
+const VaultClient = require('node-vault-client');
+
+const vault = VaultClient.boot('ci', {
+    api: { url: process.env.VAULT_ADDR },
+    auth: {
+        type: 'jwt',
+        mount: 'gha',        // wherever the JWT method was mounted, e.g. `vault auth enable -path=gha jwt`
+        config: {
+            role: 'ci',                                  // optional; falls back to the mount's default_role
+            jwtProvider: () => core.getIDToken('vault'),  // audience must match the role's bound_audiences
+        },
+    },
+});
+```
+
+`jwtProvider` is called fresh at every login, never cached, so a token minted for one job step is never reused
+past its own short lifetime. Compare this with [Recipe 3](#3-a-pod-on-kubernetes): both re-fetch a token per
+login, but Kubernetes re-reads a file (`jwtPath`) while GitHub Actions mints a new one from an API
+(`jwtProvider`).
